@@ -109,6 +109,21 @@ Options:
   pass `K9R5_VLT_TRACE=1 K9R5_SIM_TRACE=<file.fst>` to `k9r5-sim`. Traced models are flattened
   (see below), which with eight Spatz cores needs more than 32 GB.
 - `K9R5_SIM_ARGS=+PROGRESS=<n>`: print hart 0's `pc` every `n` cycles.
+- `K9R5_SIM_ARGS` also takes these plusargs (several separated by spaces):
+  - `+UART_BAUD=<n>`: baud rate the testbench decodes (default 115200). It must match the rate
+    the software sets up; at 115200 each character costs about 17k system cycles.
+  - `+UART_PASS=<str>` / `+UART_FAIL=<str>`: end the run with exit code 0 (`[K9R5] SUCCESS`) or 1
+    as soon as a UART line contains the string. This is how runs end whose software cannot write
+    `SCRATCH[2]`, such as Linux.
+  - `+UART_CYCLES=1`: prefix each `[UART]` line with the system cycle at which it ended.
+  - `+SPATZ_CLK_GATE=1`: stop the Spatz cluster's clock at launch (its boot ROM then waits in
+    `wfi`) and restart it for good at the SoC's first request to the cluster, which waits in the
+    SoC-side half of the clock domain crossing meanwhile. The cluster stays in the model; until
+    software uses it, only the rest of the SoC is simulated. `helloworld` ran at 1.6 kHz without
+    and 5.8 kHz with the gate (275 s and 99 s, both in 437177 cycles; measured while another build
+    loaded all 12 cores, so the absolute numbers are lower than the 1.9 kHz above). Spatz
+    programs are unaffected: `vec_test` resumes the clock at its launcher's first cluster access
+    and passes in the same number of cycles.
 - `K9R5_VLT_PATH`: another Verilator; `K9R5_VLT_ARGS`: extra Verilator arguments.
 
 `k9r5-sim` does not rebuild the model, so several runs can go in parallel. Verilator caveats, all

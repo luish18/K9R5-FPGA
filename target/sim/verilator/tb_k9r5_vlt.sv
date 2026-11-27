@@ -33,6 +33,8 @@ module tb_k9r5_vlt import cheshire_pkg::*; (
   output logic        slink_mem_rsp_error_o,
   // UART line from the SoC, decoded in C++
   output logic        uart_tx_o,
+  // The SoC is sending a request to the Spatz cluster (C++ clock gate)
+  output logic        spatz_req_o,
   // Memory map, for C++
   output logic [63:0] dram_start_o,
   output logic [63:0] dram_end_o,
@@ -182,6 +184,10 @@ module tb_k9r5_vlt import cheshire_pkg::*; (
     .usb_dp_o           ( ),
     .usb_dp_oe_o        ( )
   );
+
+  // Restarts the Spatz clock when C++ stopped it (+SPATZ_CLK_GATE=1): the
+  // request waits in the SoC-side half of the CDC, in Cheshire's clock domain
+  assign spatz_req_o = ext_slv_req.aw_valid | ext_slv_req.ar_valid;
 
   // Hierarchical references: exit code and the CPU state for trap reports
   assign scratch2_o = dut.i_regs.scratch_2_qs;
