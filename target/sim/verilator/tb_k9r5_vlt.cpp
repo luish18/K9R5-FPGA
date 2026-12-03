@@ -8,11 +8,19 @@
 //      segments over the serial link.
 //   3. Write the entry point to SCRATCH[1:0] and the launch signal to
 //      SCRATCH[2] over the serial link.
-//   4. Wait for software to write its exit code to SCRATCH[2] (bit 0 set).
+//   4. Wait for software to write its exit code to SCRATCH[2] (bit 0 set), or
+//      for a UART line with the +UART_PASS/+UART_FAIL string (e.g. Linux,
+//      which cannot write SCRATCH[2]).
 //
 // Plusargs: +BINARY=<elf> (required), +TIMEOUT=<time> of simulated time (e.g.
 // 100ms, 500us; 0 for none), +TRACE=<file.fst> (models built with tracing),
-// +PROGRESS=<n> (print hart 0's pc every n cycles, and preload details).
+// +PROGRESS=<n> (print hart 0's pc every n cycles, and preload details),
+// +UART_BAUD=<n> (baud rate software sets up, default 115200),
+// +UART_PASS=<str> / +UART_FAIL=<str> (end with exit code 0 / 1 when a UART
+// line contains the string), +UART_CYCLES=1 (prefix UART lines with the cycle),
+// +SPATZ_CLK_GATE=1 (stop the Spatz clock at launch, while the cluster's boot
+// ROM sits in wfi; restart it for good on the SoC's first request to the
+// cluster, which waits in the SoC-side half of the CDC meanwhile).
 
 #include <chrono>
 #include <cinttypes>
@@ -40,8 +48,7 @@ static const uint64_t kClkPeriodSys   = 5000;      // 200 MHz
 static const uint64_t kClkPeriodSpatz = 12500;     // 80 MHz
 static const uint64_t kClkPeriodRtc   = 30518000;  // 32.768 kHz
 static const unsigned kRstCycles      = 5;
-static const uint64_t kUartBaudRate   = 115200;
-static const uint64_t kUartBaudPeriod = 1000000000000ULL / kUartBaudRate;
+static const uint64_t kUartBaudRate   = 115200;  // default of +UART_BAUD
 // Idle cycles between serial link polls of the LLC configuration (as the VIP)
 static const unsigned kLlcPollIdle = 20;
 
@@ -220,21 +227,26 @@ static void for_each_word(const Segment &s, F f) {
 ////////////
 
 // Decodes 8N1 frames from the sampled TX line and prints lines as Cheshire's
-// VIP does ("[UART] <line>")
+// VIP does ("[UART] <line>"; "[UART] [<cycle>] <line>" with cycle prefixes).
+// A line containing the pass (fail) string sets result() to 0 (1).
 class UartRx {
   public:
-    void sample(uint64_t t, bool tx) {
+    UartRx(uint64_t baud_period, std::string pass, std::string fail, bool cycles)
+        : period_(baud_period), pass_(std::move(pass)), fail_(std::move(fail)), cycles_(cycles) {}
+
+    void sample(uint64_t t, uint64_t cycle, bool tx) {
+        cycle_ = cycle;
         if (!busy_) {
             if (last_ && !tx) {
                 busy_ = true;
-                next_ = t + kUartBaudPeriod + kUartBaudPeriod / 2;
+                next_ = t + period_ + period_ / 2;
                 bit_ = 0;
                 byte_ = 0;
             }
         } else if (t >= next_) {
             if (bit_ < 8) {
                 byte_ |= tx << bit_++;
-                next_ += kUartBaudPeriod;
+                next_ += period_;
             } else {  // stop bit
                 busy_ = false;
                 put(byte_);
@@ -243,21 +255,36 @@ class UartRx {
         last_ = tx;
     }
     bool busy() const { return busy_; }
+    // -1 until a line matched the pass (0) or fail (1) string
+    int result() const { return result_; }
     void flush() {
-        if (!line_.empty()) printf("[UART] %s\n", line_.c_str());
+        if (!line_.empty()) print();
         line_.clear();
     }
 
   private:
+    void print() {
+        if (cycles_) printf("[UART] [%" PRIu64 "] %s\n", cycle_, line_.c_str());
+        else printf("[UART] %s\n", line_.c_str());
+    }
     void put(uint8_t c) {
         if (c == '\n') {
-            printf("[UART] %s\n", line_.c_str());
+            print();
             fflush(stdout);
+            if (result_ < 0) {
+                if (!fail_.empty() && line_.find(fail_) != std::string::npos) result_ = 1;
+                else if (!pass_.empty() && line_.find(pass_) != std::string::npos) result_ = 0;
+            }
             line_.clear();
         } else if (c != '\r') {
             line_.push_back(c);
         }
     }
+    uint64_t period_;
+    std::string pass_, fail_;
+    bool cycles_;
+    uint64_t cycle_ = 0;
+    int result_ = -1;
     // A start bit needs an idle (high) line first: TX may be low out of reset
     bool busy_ = false, last_ = false;
     uint64_t next_ = 0;
@@ -300,7 +327,10 @@ int main(int argc, char **argv) {
 
     const char *binary = plusarg(ctx.get(), "BINARY");
     if (!binary) {
-        fprintf(stderr, "Usage: %s +BINARY=<elf> [+TIMEOUT=<time>] [+TRACE=<file.fst>] [+PROGRESS=<n>]\n",
+        fprintf(stderr,
+                "Usage: %s +BINARY=<elf> [+TIMEOUT=<time>] [+TRACE=<file.fst>] [+PROGRESS=<n>]\n"
+                "       [+UART_BAUD=<n>] [+UART_PASS=<str>] [+UART_FAIL=<str>] [+UART_CYCLES=1]\n"
+                "       [+SPATZ_CLK_GATE=1]\n",
                 argv[0]);
         return 2;
     }
@@ -314,6 +344,20 @@ int main(int argc, char **argv) {
     const char *progress_arg = plusarg(ctx.get(), "PROGRESS");
     uint64_t progress = progress_arg ? strtoull(progress_arg, nullptr, 0) : 0;
     bool verbose = progress != 0;
+
+    const char *baud_arg = plusarg(ctx.get(), "UART_BAUD");
+    uint64_t baud = baud_arg ? strtoull(baud_arg, nullptr, 0) : kUartBaudRate;
+    if (!baud) {
+        fprintf(stderr, "[K9R5] Bad +UART_BAUD=%s\n", baud_arg);
+        return 2;
+    }
+    const char *uart_pass = plusarg(ctx.get(), "UART_PASS");
+    const char *uart_fail = plusarg(ctx.get(), "UART_FAIL");
+    const char *uart_cycles_arg = plusarg(ctx.get(), "UART_CYCLES");
+    bool uart_cycles = uart_cycles_arg && strtoul(uart_cycles_arg, nullptr, 0);
+    const char *gate_arg = plusarg(ctx.get(), "SPATZ_CLK_GATE");
+    bool spatz_gate = gate_arg && strtoul(gate_arg, nullptr, 0);
+    if (baud != kUartBaudRate) printf("[K9R5] UART at %" PRIu64 " baud\n", baud);
 
     std::vector<Segment> segs;
     uint64_t entry = 0;
@@ -333,7 +377,8 @@ int main(int argc, char **argv) {
 #endif
 
     SlinkMaster slink(top.get());
-    UartRx uart;
+    UartRx uart(1000000000000ULL / baud, uart_pass ? uart_pass : "", uart_fail ? uart_fail : "",
+                uart_cycles);
 
     top->clk_i       = 0;
     top->clk_spatz_i = 0;
@@ -347,6 +392,9 @@ int main(int argc, char **argv) {
     bool timed_out = false;
     auto wall_start = std::chrono::steady_clock::now();
     auto wall_launch = wall_start;
+    // +SPATZ_CLK_GATE: armed at launch, stopped at the next low phase of the
+    // Spatz clock, resumed (for good) on the SoC's first request to the cluster
+    enum { kGateOff, kGateArmed, kGateStopped } gate = kGateOff;
 
     while (phase != kDone && !ctx->gotFinish()) {
         // Next clock edge, or an earlier event of the design's timing controls
@@ -366,6 +414,12 @@ int main(int argc, char **argv) {
         if (t == next_spatz) {
             top->clk_spatz_i = !top->clk_spatz_i;
             next_spatz += kClkPeriodSpatz / 2;
+            if (gate == kGateArmed && !top->clk_spatz_i) {
+                gate = kGateStopped;
+                next_spatz = UINT64_MAX;
+                printf("[K9R5] Spatz clock stopped at cycle %" PRIu64 "\n", cycles);
+                fflush(stdout);
+            }
         }
         if (t == next_rtc) {
             top->rtc_i = !top->rtc_i;
@@ -381,7 +435,16 @@ int main(int argc, char **argv) {
 
         // After a rising edge of the system clock
         cycles++;
-        if (phase != kReset) uart.sample(t, top->uart_tx_o);
+        if (phase != kReset) uart.sample(t, cycles, top->uart_tx_o);
+        if (gate != kGateOff && top->spatz_req_o) {
+            // The clock is low: its next edge rises after a full low phase
+            if (gate == kGateStopped) {
+                next_spatz = t + kClkPeriodSpatz / 2;
+                printf("[K9R5] Spatz clock resumed at cycle %" PRIu64 "\n", cycles);
+                fflush(stdout);
+            }
+            gate = kGateOff;
+        }
         if (progress && cycles % progress == 0) {
             printf("[K9R5] cycle %" PRIu64 ": pc=0x%016" PRIx64 " scratch2=0x%08x\n", cycles,
                    (uint64_t)top->pc_o, top->scratch2_o);
@@ -442,11 +505,16 @@ int main(int argc, char **argv) {
                 fflush(stdout);
                 launch_cycle = cycles;
                 wall_launch = std::chrono::steady_clock::now();
+                if (spatz_gate) gate = kGateArmed;
                 phase = kRun;
                 break;
             case kRun:
                 if (top->scratch2_o & 1) {
                     exit_code = top->scratch2_o >> 1;
+                    phase = kDrainUart;
+                } else if (uart.result() >= 0) {
+                    exit_code = uart.result();
+                    printf("[K9R5] UART line matched +UART_%s\n", exit_code ? "FAIL" : "PASS");
                     phase = kDrainUart;
                 }
                 break;

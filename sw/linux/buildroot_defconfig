@@ -1,0 +1,37 @@
+# K9R5 Linux in simulation: buildroot configuration (make k9r5-linux-buildroot).
+#
+# Derived from cva6-sdk's configs/buildroot64_V_defconfig (ara/cheshire/sw/cva6-sdk,
+# the Cheshire + Ara Linux flow): same glibc toolchain (GCC 13.2, 6.4 headers).
+# Buildroot only provides the toolchain and a busybox rootfs here; the K9R5
+# Makefile builds the kernel and OpenSBI itself, once per variant.
+#
+# Differences from cva6-sdk:
+# - Userland is rv64gc, without V: the min and busybox variants boot with a
+#   device tree that has no V, where vector instructions trap. Ara's Linux
+#   apps pass -march=rv64gcv themselves.
+# - No kernel (built by the K9R5 Makefile) and only busybox: every byte of the
+#   initramfs is copied by the kernel at simulation speed.
+# - No rootfs image: the kernel takes buildroot's target/ directory as one of
+#   its initramfs sources, uncompressed (nothing to inflate in simulation).
+# - Downloads and ccache are set by the Makefile (BR2_DL_DIR, BR2_CCACHE_DIR in
+#   the environment) under build/linux.
+
+BR2_riscv=y
+BR2_riscv_custom=y
+BR2_RISCV_64=y
+BR2_RISCV_ISA_CUSTOM_RVM=y
+BR2_RISCV_ISA_CUSTOM_RVF=y
+BR2_RISCV_ISA_CUSTOM_RVD=y
+BR2_RISCV_ISA_CUSTOM_RVC=y
+BR2_RISCV_ISA_CUSTOM_RVA=y
+BR2_CCACHE=y
+BR2_TOOLCHAIN_BUILDROOT_GLIBC=y
+BR2_PACKAGE_HOST_LINUX_HEADERS_CUSTOM_6_4=y
+BR2_GCC_VERSION_13_X=y
+BR2_TOOLCHAIN_BUILDROOT_CXX=y
+BR2_TARGET_GENERIC_HOSTNAME="k9r5-sim"
+BR2_TARGET_GENERIC_ISSUE="K9R5 (simulation)"
+BR2_INIT_BUSYBOX=y
+BR2_SYSTEM_BIN_SH_BUSYBOX=y
+# BR2_TARGET_GENERIC_GETTY is not set
+# BR2_TARGET_ROOTFS_TAR is not set

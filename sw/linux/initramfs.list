@@ -1,0 +1,7 @@
+# K9R5 Linux in simulation: initramfs entries for every variant, in the
+# kernel's gen_init_cpio format (usr/gen_init_cpio). The console must exist
+# before devtmpfs is mounted, or /init has no stdin/stdout.
+dir /dev 0755 0 0
+nod /dev/console 0600 0 0 c 5 1
+dir /proc 0755 0 0
+dir /sys 0755 0 0
