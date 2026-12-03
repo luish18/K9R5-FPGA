@@ -200,6 +200,12 @@ COPY --from=spatz-toolchain /opt/spatz/install/riscv32-unknown-elf /opt/spatz/in
 # pkg_resources, which setuptools dropped in v81
 RUN pip install --no-cache-dir 'setuptools<81'
 
+# Buildroot's host requirements for Linux in simulation (`make k9r5-linux`)
+# that the base stage lacks. Installed here, not in the base stage, so adding
+# them does not rebuild the toolchain stages.
+RUN apt-get update && apt-get install -y --no-install-recommends cpio file \
+    && rm -rf /var/lib/apt/lists/*
+
 # Only the RV64 GCC (Cheshire/CVA6 software), Spike and Spatz's Verilator go on
 # PATH; Ara's flow finds its own Verilator in ara/install/verilator.
 # The two clang installs collide by name, so Ara and Spatz each find their

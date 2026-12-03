@@ -1,0 +1,4 @@
+# Variant rvv: Vector enabled for userspace (the device tree adds V to
+# riscv,isa for this variant, which is how Linux 6.5 detects it)
+CONFIG_RISCV_ISA_V=y
+CONFIG_RISCV_ISA_V_DEFAULT_ENABLE=y

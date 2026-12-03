@@ -189,3 +189,103 @@ value), while `fcvt`, `fld`/`fsd`, `feq` and vector FP work. Spatz's own tests o
 instructions. `vec_test` computes its reference values with integer arithmetic, so it does not
 depend on scalar fused FP operations; whether this is an RTL bug or a Verilator artifact still
 has to be checked (e.g. in Spatz's standalone testbench).
+
+## Linux in simulation (in the container, Verilator)
+
+Linux boots on the full K9R5 model (Spatz included) from the same idle boot as bare-metal
+programs. The testbench has no SD or flash models, so Cheshire's boot ROM → ZSL → OpenSBI + U-Boot
+→ uImage chain is replaced by one ELF that `k9r5-sim` preloads into DRAM: OpenSBI's `fw_payload`
+(platform `sw/linux/opensbi/k9r5`), with the Linux `Image` as payload, the device tree
+`sw/linux/k9r5-sim.dts` embedded and the initramfs built into the kernel. The software stack is
+the one of Ara's Cheshire Linux flow (`ara/cheshire/sw/cva6-sdk`): its buildroot (glibc toolchain,
+busybox), Linux 6.5 with its kernel configuration, and its OpenSBI fork. All of it is built out of
+tree into `build/linux/`.
+
+```bash
+make k9r5-linux                                   # first time: ~30 min (buildroot toolchain, kernel)
+make k9r5-linux-spike                             # optional: the same software on Spike, in minutes
+make k9r5-linux-sim                               # on the model built by k9r5-sim-build: hours
+```
+
+`K9R5_LINUX_VARIANT` selects what runs after the kernel:
+
+| Variant | `/init` | Checks |
+|---|---|---|
+| `min` (default) | `sw/linux/init/k9r5_init.c`, static | the kernel boots; prints the boot's `cycle`/`instret`/`time` |
+| `busybox` | `sw/linux/rootfs/k9r5-init.sh` on buildroot's busybox | userspace: `uname`, `/proc/cpuinfo`, `free` |
+| `rvv` | as `busybox`, V in the device tree's `riscv,isa` | Ara's RVV apps under Linux (`K9R5_LINUX_RVV_APPS`, default `fdotproduct`) |
+
+`/init` prints `K9R5_LINUX_PASS` (or `K9R5_LINUX_FAIL`). The testbench ends the run at the first
+UART line containing `K9R5_LINUX_PASS` or `K9R5_LINUX_FAIL` (default `Kernel panic`), with the usual
+`[K9R5] SUCCESS`. For a first check that OpenSBI and the kernel start, stop at the kernel's first
+line:
+
+```bash
+make k9r5-linux-sim K9R5_LINUX_PASS="Linux version"
+```
+
+The model simulates about 1.9 kHz of the 200 MHz clock, so cycles are what the setup saves:
+
+- The UART runs at `K9R5_LINUX_BAUD` (default 3125000, divisor 4): 640 cycles per character
+  instead of ~17k at 115200, which a boot log of 15–25k characters would otherwise spend. OpenSBI
+  and Linux take the rate from the device tree and the command line, the testbench from
+  `+UART_BAUD`.
+- The device tree gives Linux 128 MiB, not 1 GiB, and disables the I2C, SPI and VGA nodes. The
+  kernel configuration (`sw/linux/linux.fragment` on cva6-sdk's `linux64_V_defconfig`) drops USB,
+  sound, framebuffer, MMC, SPI, I2C, networking and modules. The initramfs is uncompressed.
+- The device tree carries a fixed `/chosen/rng-seed` (`K9R5_LINUX_RNG_SEED`). The model has no
+  entropy source: unseeded, the kernel's crng reseeds itself with BLAKE2s on every
+  `get_random_*()` call through the whole boot, which took ~30M cycles on the model. With the
+  seed, `random: crng init done` comes at time 0. The fragment also sets
+  `CRYPTO_MANAGER_DISABLE_TESTS`, which skips the BLAKE2s library's boot self-test.
+- The K9R5 OpenSBI platform is the fork's Cheshire platform without its VGA test pattern
+  (300k stores, then VGA reading DRAM forever). It takes the timer frequency from the device tree,
+  which says 32768 Hz: the testbench's RTC drives the CLINT.
+- `K9R5_LINUX_SPATZ_GATE=1` (default) passes `+SPATZ_CLK_GATE=1`: the testbench stops the idle
+  cluster's clock at launch and restarts it for good on the SoC's first access to the cluster. The
+  RTL is unchanged. Use `K9R5_LINUX_SPATZ_GATE=0` for the strict run.
+
+Memory map: OpenSBI at `0x8000_0000`, the kernel at `0x8220_0000` (above the Spatz cluster's DRAM
+window `0x8100_0000`–`0x8200_0000`, which the device tree reserves), the device tree at
+`0x87e0_0000`. `k9r5-linux` fails if the kernel would overlap the device tree.
+
+Long runs:
+
+- Start them in the background and follow `target/sim/verilator/build/k9r5-linux-sim.<variant>.log`
+  (one log per variant, so runs of different variants can go in parallel).
+  `+UART_CYCLES` puts the cycle count in front of each UART line.
+- `+PROGRESS=<K9R5_LINUX_PROGRESS>` (default every 10M cycles) prints hart 0's `pc`.
+  `util/k9r5-pc2sym.sh <log> build/linux/<variant>` turns those into kernel and OpenSBI function
+  names.
+- `K9R5_LINUX_TIMEOUT` bounds the simulated time (default none). `K9R5_LINUX_SIM_ARGS` adds
+  plusargs.
+
+`k9r5-linux-spike` runs the same kernel and initramfs on Spike with OpenSBI's generic platform and
+Spike's device tree (HTIF console) with the same 128 MiB and rng-seed. It checks the software,
+not Cheshire, and stops at the first marker (`K9R5_LINUX_SPIKE_TIMEOUT`, default 1800 s of
+wall-clock time). All three variants pass on Spike, each in under a minute. The min variant's
+`/init` runs after 52.6M instructions (72.7M before the rng-seed).
+
+On the model, with the Spatz gate and the three variants running in parallel, all three pass:
+
+| Variant | Cycles to `K9R5_LINUX_PASS` | Wall-clock time | Speed |
+|---|---|---|---|
+| `min` | 148.5M | 7 h 24 min | 5.6 kHz |
+| `busybox` | 237.6M | 10 h 37 min | 6.2 kHz |
+| `rvv` | 252.9M (`fdotproduct` 64/32/16-bit pass) | 10 h 52 min | 6.5 kHz |
+
+The min `/init` runs at cycle 148.25M after 42.48M instructions: about 3.5 cycles per
+instruction, OpenSBI's `rdtime` emulation included. Of the min boot, 3.25M cycles go to OpenSBI,
+and 87M (58%) to a stretch with no output between `io scheduler kyber registered` and the 8250
+driver. Its `+PROGRESS` samples are sysfs and uevent work, most likely the 256 legacy PTY pairs and
+63 VTs of the configuration (not verified yet). busybox and rvv's larger initramfs adds ~49M cycles
+before the 8250 driver. The image's Spike needs Zfh for Ara's vector FP16 (`fdotproduct`'s 16-bit
+part), so the rvv variant adds it there.
+
+Build times on 12 cores: the first `k9r5-linux` takes about 27 minutes (buildroot's toolchain, then
+the kernel). After that, a variant takes a few minutes (busybox also builds buildroot's userland
+once).
+
+Rerun `make k9r5-linux` after changing `sw/linux/` or a variable above: buildroot, the kernel and
+OpenSBI rebuild only what changed. `make k9r5-linux-buildroot` rebuilds the userland after a change
+to `sw/linux/buildroot_defconfig`.

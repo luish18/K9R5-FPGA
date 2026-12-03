@@ -1,0 +1,78 @@
+// K9R5 Linux in simulation: device tree for the Verilator testbench
+// (target/sim/verilator), embedded into OpenSBI by `make k9r5-linux`.
+//
+// Cheshire's cheshire.dtsi (cheshire/sw/boot) with the testbench's clocks and
+// memory. Run through cpp first; the Makefile defines:
+//   K9R5_ISA       riscv,isa string ("rv64imafdc", or "rv64imafdcv" for the
+//                  rvv variant: Linux 6.5 enables V from this string)
+//   K9R5_BAUD      UART baud rate, also passed to the testbench (+UART_BAUD)
+//   K9R5_BOOTARGS  kernel command line
+
+/include/ "cheshire.dtsi"
+
+/ {
+  model = "eth,cheshire-k9r5-sim";
+
+  chosen {
+    bootargs = K9R5_BOOTARGS;
+    stdout-path = "/soc/serial@3002000";
+    // The model has no entropy source, so without a seed the kernel's crng
+    // stays unseeded through boot and every get_random_*() call reseeds it
+    // with BLAKE2s over the input pool: ~30M cycles on the model. Linux
+    // trusts this seed by default (random.trust_bootloader) and 32 bytes
+    // credit the 256 bits that make the crng ready. A fixed seed: fine for
+    // a simulation, never for a real system (K9R5_LINUX_RNG_SEED in the
+    // Makefile, which k9r5-linux-spike puts in Spike's device tree as well).
+    rng-seed = [K9R5_RNG_SEED];
+  };
+
+  // Spatz's DRAM window (dram in hw/spatz/k9r5.spatz_cluster.hjson) belongs
+  // to the cluster: Linux must not allocate there. OpenSBI adds its own
+  // region to this node.
+  reserved-memory {
+    #address-cells = <2>;
+    #size-cells = <2>;
+    ranges;
+    spatz_dram: spatz@81000000 {
+      reg = <0x0 0x81000000 0x0 0x1000000>;
+      no-map;
+    };
+  };
+};
+
+// 128 MiB instead of 1 GiB: Linux initializes (and partly zeroes) the memory
+// map for all of it, at simulation speed. OpenSBI's Makefile settings in
+// sw/linux/opensbi/k9r5/config.mk place the kernel at 0x8220_0000 (above
+// Spatz's window) and the device tree at 0x87e0_0000 (near the top).
+&{/memory@80000000} {
+  reg = <0x0 0x80000000 0x0 0x8000000>;
+};
+
+// The testbench's RTC (32.768 kHz) drives the CLINT's mtime
+&{/cpus} {
+  timebase-frequency = <32768>;
+};
+
+// The testbench's system clock (200 MHz, kClkPeriodSys)
+&CPU0 {
+  clock-frequency = <200000000>;
+  riscv,isa = K9R5_ISA;
+};
+
+&{/soc/serial@3002000} {
+  clock-frequency = <200000000>;
+  current-speed = <K9R5_BAUD>;
+};
+
+// Not modeled in the testbench (no devices attached, no display)
+&spi {
+  status = "disabled";
+};
+
+&{/soc/i2c@3003000} {
+  status = "disabled";
+};
+
+&{/soc/vga@3007000} {
+  status = "disabled";
+};

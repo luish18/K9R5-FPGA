@@ -1,0 +1,69 @@
+# K9R5 Linux in simulation: kernel configuration fragment, merged onto
+# cva6-sdk's configs/linux64_V_defconfig (the Cheshire + Ara FPGA kernel) with
+# scripts/kconfig/merge_config.sh, followed by sw/linux/<variant>.fragment if
+# there is one and the CONFIG_INITRAMFS_SOURCE the Makefile generates.
+#
+# Every initcall and printed character costs simulated cycles (the model runs
+# at a few kHz), so drivers with no device in the testbench are disabled.
+
+# Boot arguments come from the device tree (sw/linux/k9r5-sim.dts): with an
+# empty built-in command line, the kernel takes the bootloader's
+CONFIG_CMDLINE=""
+
+# The initramfs is built into the kernel, uncompressed
+CONFIG_BLK_DEV_INITRD=y
+CONFIG_INITRAMFS_COMPRESSION_NONE=y
+# CONFIG_RD_GZIP is not set
+# CONFIG_RD_BZIP2 is not set
+# CONFIG_RD_LZMA is not set
+# CONFIG_RD_XZ is not set
+# CONFIG_RD_LZO is not set
+# CONFIG_RD_LZ4 is not set
+# CONFIG_RD_ZSTD is not set
+
+# Console: 8250 UART, and the SBI console for earlycon=sbi. Both SBI consoles
+# use the legacy SBI v0.1 console calls (OpenSBI 0.9 has no debug console
+# extension), which Linux 6.5 only builds with RISCV_SBI_V01.
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_SERIAL_OF_PLATFORM=y
+CONFIG_RISCV_SBI_V01=y
+CONFIG_SERIAL_EARLYCON_RISCV_SBI=y
+CONFIG_HVC_RISCV_SBI=y
+CONFIG_PRINTK_TIME=y
+CONFIG_KALLSYMS=y
+
+# The random driver's BLAKE2s library runs a self-test at boot unless
+# CRYPTO_MANAGER_DISABLE_TESTS is set, and that option sits in the CRYPTO menu:
+# the test took ~30M cycles on the model (cycles 48M to 80M of the first boot).
+# linux64_V_defconfig's ECHAINIV, inert while CRYPTO was off, would then
+# select the DRBG and jitterentropy RNGs, whose boot-time setup cost more
+# (~51M instructions on Spike) than the test saves, so it goes too.
+CONFIG_CRYPTO=y
+CONFIG_CRYPTO_MANAGER_DISABLE_TESTS=y
+# CONFIG_CRYPTO_ECHAINIV is not set
+
+# No devices for these in the testbench
+# CONFIG_MODULES is not set
+# CONFIG_NET is not set
+# CONFIG_USB_SUPPORT is not set
+# CONFIG_SOUND is not set
+# CONFIG_FB is not set
+# CONFIG_FRAMEBUFFER_CONSOLE is not set
+# CONFIG_MMC is not set
+# CONFIG_SPI is not set
+# CONFIG_I2C is not set
+# CONFIG_EEPROM_AT24 is not set
+# CONFIG_SCSI is not set
+# CONFIG_INPUT_EVDEV is not set
+# CONFIG_HID is not set
+# CONFIG_PWM is not set
+# CONFIG_SERIAL_UARTLITE is not set
+# CONFIG_VIRTIO_MENU is not set
+# CONFIG_VIRTIO_CONSOLE is not set
+# CONFIG_EXT3_FS is not set
+# CONFIG_EXT4_FS is not set
+# CONFIG_MSDOS_FS is not set
+# CONFIG_VFAT_FS is not set
+# CONFIG_DEBUG_FS is not set
+# CONFIG_EXT4_DEBUG is not set
